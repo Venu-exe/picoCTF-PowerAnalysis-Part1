@@ -6,7 +6,7 @@
 | **Challenge** | PowerAnalysis: Part 1            |
 | **Category**  | Cryptography                     |
 | **Difficulty**| Hard                             |
-| **Tags**      | AES, Side-Channel, CPA, SCA      |
+| **Tags**      | `aes` `side-channel` `cpa` `power-analysis` `cryptography` `picoctf` `ctf` `writeup` |
 | **Flag**      | `picoCTF{de3b02ab2395f6fddea6120df3681e4e}` |
 
 ---
@@ -32,41 +32,6 @@ The power consumption (Hamming Weight of the intermediate value) leaks informati
 
 ---
 
-## 🛠️ Solution Approach
-
-Two scripts are provided for two different workflows:
-
-### Option A — Online (Live Oracle): `picopower.py`
-Connects to the remote server, collects **300 fresh traces**, and performs CPA in one shot.
-
-### Option B — Offline (Pre-collected Traces): `solve_cpa.py`
-Uses the **100 pre-collected traces** in `traces.zip` to perform CPA without needing a live server connection. This is useful when the challenge instance has expired.
-
----
-
-### CPA Algorithm (both scripts)
-
-#### Step 1 — Collect / Load Power Traces
-- Each trace file contains a plaintext (hex) and a power trace (list of floats)
-- Format: `Plaintext: <hex>\nPower trace: [v1, v2, ...]`
-
-#### Step 2 — Correlation Power Analysis
-For each of the 16 AES key bytes:
-1. Guess all 256 possible key byte values
-2. Compute the **predicted power** for each trace using the Hamming Weight model:
-   ```
-   prediction = HW(Sbox[plaintext[byte_idx] XOR key_guess])
-   ```
-3. Compute **Pearson correlation** between predictions and each time sample across all traces
-4. The key guess with the **highest maximum correlation** wins
-
-#### Step 3 — Reconstruct Flag
-```
-Flag: picoCTF{<recovered_16_byte_key_in_hex>}
-```
-
----
-
 ## 📂 Files
 
 | File | Description |
@@ -77,26 +42,118 @@ Flag: picoCTF{<recovered_16_byte_key_in_hex>}
 
 ---
 
-## 🚀 Usage
+## 🪜 Step-by-Step Solution
 
-### Online (live server)
-```bash
-# Install dependencies
-pip install numpy pwntools
+### Step 1 — Understand the Oracle
 
-# Update PORT in picopower.py to match your active instance
-# PORT = <your_port>
+Connect to the challenge server. It accepts a hex-encoded 16-byte plaintext and returns a list of power measurements:
 
-python3 picopower.py
+```
+Plaintext: 26e2a2785115274e86fd248483e5de06
+Power trace: [86, 39, 46, 68, 112, 133, ...]
 ```
 
-### Offline (pre-collected traces)
-```bash
-# Install dependencies
-pip install numpy
+Each value in the trace represents simulated power consumption at a specific clock cycle during AES encryption. The key insight: **power consumption depends on the data being processed**, and by design leaks `HW(Sbox[pt[i] ^ key[i]])`.
 
-# Run the offline solver
+---
+
+### Step 2 — Collect Power Traces
+
+Send many random plaintexts to the server and record each `(plaintext, trace)` pair. More traces = stronger signal.
+
+```python
+for i in range(300):
+    pt = bytes(random.randrange(256) for _ in range(16))
+    trace = get_trace(pt)   # connects to server, returns numpy array
+    plaintexts[i] = pt
+    traces[i] = trace
+```
+
+> For the **offline approach**, the 100 pre-collected traces in `traces.zip` are used instead — no server needed.
+
+---
+
+### Step 3 — Build the Power Model (Hamming Weight)
+
+For each of the 16 key bytes, and for each of the 256 possible key byte guesses, compute the **predicted power** under the assumption that the device leaks `HW(Sbox[pt ⊕ k])`:
+
+```python
+Sbox = [0x63, 0x7c, 0x77, ...]  # AES S-box (256 entries)
+
+def hamming_weight(n):
+    return bin(n).count('1')
+
+# For key byte index `byte_idx` and guess `k_guess`:
+predictions = [
+    hamming_weight(Sbox[pt[byte_idx] ^ k_guess])
+    for pt in plaintexts
+]
+```
+
+This gives a vector of length N (one value per trace), representing the predicted power if `k_guess` is correct.
+
+---
+
+### Step 4 — Pearson Correlation Attack
+
+Compute the **Pearson correlation** between the predictions and each time sample column across all traces:
+
+```python
+for t_col in range(traces.shape[1]):
+    corr = np.corrcoef(predictions, traces[:, t_col])[0, 1]
+```
+
+The correct key guess will be **highly correlated** with the actual measurements at the time sample where `Sbox[pt ^ key]` is computed. Track the **maximum correlation** across all time samples:
+
+```python
+max_corr = max(abs(corr) for all time samples)
+```
+
+---
+
+### Step 5 — Pick the Best Key Guess
+
+Repeat Step 3–4 for all 256 key byte guesses. The guess with the **highest max correlation** is the correct key byte:
+
+```python
+best_k = argmax over k_guess of max_corr(k_guess)
+```
+
+Repeat independently for all 16 key bytes to recover the full 128-bit AES key.
+
+---
+
+### Step 6 — Construct the Flag
+
+Concatenate the 16 recovered bytes as a hex string and wrap in the flag format:
+
+```python
+key_hex = recovered_key.hex()
+print(f"picoCTF{{{key_hex}}}")
+```
+
+**Result:**
+```
+[+] Recovered Key: de3b02ab2395f6fddea6120df3681e4e
+[+] Flag: picoCTF{de3b02ab2395f6fddea6120df3681e4e}
+```
+
+---
+
+## 🚀 Usage
+
+### Option A — Offline (pre-collected traces, no server needed)
+```bash
+pip install numpy
 python3 solve_cpa.py
+```
+
+### Option B — Online (live server)
+```bash
+pip install numpy pwntools
+
+# Edit picopower.py: set PORT to your active instance port
+python3 picopower.py
 ```
 
 **Expected output (offline solver):**
